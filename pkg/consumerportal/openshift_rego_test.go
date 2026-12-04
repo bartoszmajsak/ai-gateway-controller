@@ -35,11 +35,18 @@ import (
 const serviceCAPath = "/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"
 
 // openShiftSessionRego returns the rendered OpenShift session policy wired to
-// a stub /oauth2/auth server: the proxy URL and the service CA path are
-// swapped for the stub's URL and certificate.
+// a stub /oauth2/auth server.
 func openShiftSessionRego(t *testing.T, proxy *httptest.Server) string {
 	t.Helper()
-	session := findResource(t, renderOpenShiftResources(t), "AuthPolicy", "maas-consumer-portal-session")
+	return sessionRego(t, renderOpenShiftResources(t), proxy)
+}
+
+// sessionRego returns the session policy from the rendered resources wired to
+// a stub /oauth2/auth server: the proxy URL and the service CA path are
+// swapped for the stub's URL and certificate.
+func sessionRego(t *testing.T, resources []unstructured.Unstructured, proxy *httptest.Server) string {
+	t.Helper()
+	session := findResource(t, resources, "AuthPolicy", "maas-consumer-portal-session")
 	policy, found, err := unstructured.NestedString(session.Object, "spec", "rules", "authorization", "session-and-identity", "opa", "rego")
 	if !found || err != nil {
 		t.Fatalf("session rego missing (found=%t err=%v)", found, err)
@@ -115,9 +122,16 @@ func identityHeader(t *testing.T, values map[string]any) map[string]any {
 	return header
 }
 
-// stubAuthProxy answers /oauth2/auth like kube-auth-proxy: 202 with the
-// x-auth-request-* headers for the known session cookie, 401 otherwise.
+// stubAuthProxy answers /oauth2/auth like kube-auth-proxy in OpenShift mode:
+// 202 with the x-auth-request-* headers for the known session cookie, 401
+// otherwise.
 func stubAuthProxy(t *testing.T) (*httptest.Server, *[]string) {
+	t.Helper()
+	return stubAuthProxyWithToken(t, "sha256~session-token")
+}
+
+// stubAuthProxyWithToken is stubAuthProxy returning the given access token.
+func stubAuthProxyWithToken(t *testing.T, accessToken string) (*httptest.Server, *[]string) {
 	t.Helper()
 	var seenCookies []string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -126,7 +140,7 @@ func stubAuthProxy(t *testing.T) (*httptest.Server, *[]string) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		w.Header().Set("X-Auth-Request-Access-Token", "sha256~session-token")
+		w.Header().Set("X-Auth-Request-Access-Token", accessToken)
 		w.Header().Set("X-Auth-Request-User", "bob")
 		w.Header().Set("X-Auth-Request-Email", "bob@cluster.local")
 		w.Header().Set("X-Auth-Request-Groups", "team-a, team-b")
