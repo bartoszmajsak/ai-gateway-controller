@@ -382,13 +382,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, r.disable(ctx, mtc, infraNamespace, nil)
 	}
 
-	aitenant, err := r.resolveOwnedAITenant(ctx, mtc)
+	aitenant, state, err := r.classifyAITenant(ctx, mtc)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if aitenant == nil || !tenant.DeployReady(aitenant) {
-		log.Info("default AITenant is not ready yet; will retry")
-		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
+	if state != tenantReady {
+		return r.handleTenantNotReady(ctx, log, mtc, infraNamespace, aitenant, state)
 	}
 	if !PortalEnabled(aitenant) {
 		log.Info("consumer portal is disabled on the default AITenant; removing the auth proxy")

@@ -767,6 +767,23 @@ another namespace than its `MaasTenantConfig`, cleanup uses the
 `ai-gateway-controller.opendatahub.io/consumer-portal-cleanup` finalizer and
 deletes only objects labeled as managed by this controller.
 
+The portal follows the default AITenant's state:
+
+| AITenant | Consumer portal |
+|----------|-----------------|
+| Ready (status current, not `Failed`) | reconciled normally |
+| Pending (status not current yet) | left as is; retried |
+| `Failed` | frozen: keeps serving its last configuration, nothing is applied or deleted, `ConsumerPortalProxyReady` is `False` with reason `AITenantFailed` and the tenant's own Ready reason and message; `status.consumerPortal` stays published; retried |
+| Terminating, or deleted while its `MaasTenantConfig` remains | torn down, finalizer released |
+
+A `Failed` tenant is frozen rather than torn down because maas-controller keeps
+a Failed tenant's existing resources running, and rather than reconciled
+because on `GatewayClaimFailed` the tenant's `status.gatewayRef` names a
+Gateway it does not own, so nothing may be rendered from it. Setting
+`consumerPortal.enabled: false` still removes the portal of a Failed tenant. A
+cached NotFound for the AITenant is confirmed with a live read before the
+portal is torn down, so informer lag never removes it.
+
 Changes to the tenant client Secret or `odh-trusted-ca-bundle` roll the proxy
 automatically; the controller hashes each input into a separate pod-template
 annotation, so no manual rotation step is required.
