@@ -3412,6 +3412,57 @@ func TestStatusWriteErrorsAreReturned(t *testing.T) {
 	}
 }
 
+// A spec edit that leaves the outcome unchanged must still move the conditions
+// to the new generation, or they read as stale.
+func TestModelConditionsFollowTheGeneration(t *testing.T) {
+	for name, tc := range map[string]struct {
+		conditions int
+		report     func(*Reconciler, *v1alpha1.ExternalModel, *v1alpha1.ExternalProvider) error
+	}{
+		"ready home model": {2, func(r *Reconciler, model *v1alpha1.ExternalModel, _ *v1alpha1.ExternalProvider) error {
+			return r.updateModelStatus(t.Context(), model, true, reasonReconciled, "distributed", &envelope.Envelope{})
+		}},
+		"failed home model": {2, func(r *Reconciler, model *v1alpha1.ExternalModel, _ *v1alpha1.ExternalProvider) error {
+			return r.updateModelStatus(t.Context(), model, false, reasonNoRoutes, "no routes", nil)
+		}},
+		"attached model and its Gateway": {3, func(r *Reconciler, model *v1alpha1.ExternalModel, _ *v1alpha1.ExternalProvider) error {
+			return r.writeAttachedStatus(t.Context(), model, []attachmentResult{{gateway: gatewayB, ready: true, reason: reasonReconciled}})
+		}},
+		"provider": {1, func(r *Reconciler, _ *v1alpha1.ExternalModel, provider *v1alpha1.ExternalProvider) error {
+			return r.updateProviderStatus(t.Context(), provider, resolver.PhaseReady, reasonReconciled, "ready")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			model := attachmentModel("chat", "team", "", time.Unix(100, 0))
+			provider, _ := attachmentProvider("team")
+			r := controllerTestClient(t, model, provider)
+			for _, generation := range []int64{1, 2} {
+				// The fake client does not count spec edits.
+				model.Generation, provider.Generation = generation, generation
+				if err := tc.report(r, model, provider); err != nil {
+					t.Fatal(err)
+				}
+				model = getModel(t, r, model)
+				if err := r.Get(t.Context(), client.ObjectKeyFromObject(provider), provider); err != nil {
+					t.Fatal(err)
+				}
+				conditions := slices.Concat(model.Status.Conditions, provider.Status.Conditions)
+				for _, gateway := range model.Status.Gateways {
+					conditions = append(conditions, gateway.Conditions...)
+				}
+				if len(conditions) != tc.conditions {
+					t.Fatalf("conditions at generation %d = %+v, want %d", generation, conditions, tc.conditions)
+				}
+				for _, condition := range conditions {
+					if condition.ObservedGeneration != generation {
+						t.Errorf("%s at generation %d = %+v, want its observedGeneration to match", condition.Type, generation, condition)
+					}
+				}
+			}
+		})
+	}
+}
+
 func reconcilerFixture(t *testing.T) (*Reconciler, *v1alpha1.ExternalModel) {
 	t.Helper()
 	provider := &v1alpha1.ExternalProvider{

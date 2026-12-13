@@ -2117,7 +2117,7 @@ func (r *Reconciler) checkedProvider(ctx context.Context, provider *v1alpha1.Ext
 	}
 	if err != nil {
 		checked.Status.Phase = providerPhaseFailed
-		setCondition(&checked.Status.Conditions, conditionReady, metav1.ConditionFalse, reasonReconcileFailed, err.Error())
+		setCondition(&checked.Status.Conditions, checked.Generation, conditionReady, metav1.ConditionFalse, reasonReconcileFailed, err.Error())
 	}
 	return checked, nil
 }
@@ -2738,7 +2738,7 @@ func (r *Reconciler) updateProviderStatus(ctx context.Context, p *v1alpha1.Exter
 	old := p.DeepCopy()
 	p.Status.ObservedGeneration = p.Generation
 	p.Status.Phase = phase
-	setCondition(&p.Status.Conditions, conditionReady, boolStatus(phase == resolver.PhaseReady), reason, message)
+	setCondition(&p.Status.Conditions, p.Generation, conditionReady, boolStatus(phase == resolver.PhaseReady), reason, message)
 	if equality.Semantic.DeepEqual(old.Status, p.Status) {
 		return nil
 	}
@@ -2764,19 +2764,19 @@ func (r *Reconciler) updateModelStatus(ctx context.Context, m *v1alpha1.External
 		if env != nil {
 			m.Status.OverlayDigest = env.Revision.Value
 			m.Status.OverlayGeneration = env.Provenance.SourceGeneration
-			setCondition(&m.Status.Conditions, conditionOverlayDistributed, metav1.ConditionTrue, reasonReconciled, message)
+			setCondition(&m.Status.Conditions, m.Generation, conditionOverlayDistributed, metav1.ConditionTrue, reasonReconciled, message)
 		}
 	} else {
 		m.Status.Phase = modelPhaseFailed
 		if waitingReason(reason) {
 			m.Status.Phase = modelPhasePending
 		}
-		setCondition(&m.Status.Conditions, conditionOverlayDistributed, metav1.ConditionFalse, reason, message)
+		setCondition(&m.Status.Conditions, m.Generation, conditionOverlayDistributed, metav1.ConditionFalse, reason, message)
 		if r.staleRouteName(ctx, m) {
 			m.Status.HTTPRouteName = ""
 		}
 	}
-	setCondition(&m.Status.Conditions, conditionReady, boolStatus(ready), reason, message)
+	setCondition(&m.Status.Conditions, m.Generation, conditionReady, boolStatus(ready), reason, message)
 	if equality.Semantic.DeepEqual(old.Status, m.Status) {
 		return nil
 	}
@@ -2789,8 +2789,8 @@ func (r *Reconciler) updateModelStatus(ctx context.Context, m *v1alpha1.External
 	return nil
 }
 
-func setCondition(conditions *[]metav1.Condition, typ string, status metav1.ConditionStatus, reason, message string) {
-	apiMeta.SetStatusCondition(conditions, metav1.Condition{Type: typ, Status: status, Reason: reason, Message: message})
+func setCondition(conditions *[]metav1.Condition, generation int64, typ string, status metav1.ConditionStatus, reason, message string) {
+	apiMeta.SetStatusCondition(conditions, metav1.Condition{Type: typ, Status: status, Reason: reason, Message: message, ObservedGeneration: generation})
 }
 
 func boolStatus(ready bool) metav1.ConditionStatus {

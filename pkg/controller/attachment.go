@@ -739,8 +739,8 @@ func applyModelStatus(m *v1alpha1.ExternalModel, phase string, ready bool, reaso
 	if ready || len(m.Spec.GatewayRefs) > 1 || namesAttachmentRoute(m) {
 		m.Status.HTTPRouteName = routeName
 	}
-	setCondition(&m.Status.Conditions, conditionOverlayDistributed, boolStatus(ready), reason, message)
-	setCondition(&m.Status.Conditions, conditionReady, boolStatus(ready), reason, message)
+	setCondition(&m.Status.Conditions, m.Generation, conditionOverlayDistributed, boolStatus(ready), reason, message)
+	setCondition(&m.Status.Conditions, m.Generation, conditionReady, boolStatus(ready), reason, message)
 }
 
 // patchModelStatus patches the model status changed since old.
