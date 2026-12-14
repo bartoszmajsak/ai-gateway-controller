@@ -2317,22 +2317,26 @@ func explicitlyWeightDisabledModels(set *resolver.ResolvedRouteSet) map[string]b
 	return disabled
 }
 
-// validateModelRouteSet reports the models excludeUnsupportedModelSelection
-// rejects and returns the set without them, with the current model's own
-// rejection. The caller publishes that set even when the current model is
-// rejected, so its earlier route and candidate are withdrawn as for any other
-// rejected model.
+// validateModelRouteSet returns the filtered set and the current model's
+// rejection. It also reports rejections for siblings without gatewayRefs.
+// The caller publishes the set even when the current model is rejected,
+// so its earlier route and candidate are withdrawn.
 func (r *Reconciler) validateModelRouteSet(ctx context.Context, set *resolver.ResolvedRouteSet,
 	owners map[string]*v1alpha1.ExternalModel, current *v1alpha1.ExternalModel, report modelStatusReporter) (*resolver.ResolvedRouteSet, error, error) {
 	valid, rejected := excludeUnsupportedModelSelection(set)
 	for name, rejection := range rejected {
-		if owner := owners[name[strings.LastIndexByte(name, '/')+1:]]; owner != nil {
-			if owner.Namespace == current.Namespace && owner.Name == current.Name {
-				continue
-			}
-			if err := r.updateModelStatus(ctx, owner, false, rejectionReason(rejection), rejection.Error(), nil); err != nil {
-				return nil, nil, err
-			}
+		owner := owners[name[strings.LastIndexByte(name, '/')+1:]]
+		if owner == nil || (owner.Namespace == current.Namespace && owner.Name == current.Name) {
+			continue
+		}
+		// Only the attached model's own reconcile can report the first failing
+		// gateway together with status.gateways. A bare rejection here would
+		// overwrite that result and trigger another status update.
+		if len(owner.Spec.GatewayRefs) > 0 {
+			continue
+		}
+		if err := r.updateModelStatus(ctx, owner, false, rejectionReason(rejection), rejection.Error(), nil); err != nil {
+			return nil, nil, err
 		}
 	}
 	rejection := rejected[current.Namespace+"/"+current.Name]

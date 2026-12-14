@@ -18,6 +18,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	aigatewayv1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/v1alpha1"
@@ -263,6 +264,25 @@ func awaitModelFailed(t *testing.T, c client.Client, model *inferencev1alpha1.Ex
 		require.Equal(collect, reason, ready.Reason, ready.Message)
 		require.Empty(collect, actual.Status.HTTPRouteName)
 	}, eventuallyTimeout, pollInterval, "the model must report %s", reason)
+}
+
+// requireStableModelVersion checks for writes during a second of idle time,
+// starting with the version the caller just read.
+func requireStableModelVersion(t *testing.T, c client.Client, model *inferencev1alpha1.ExternalModel) {
+	t.Helper()
+	key := client.ObjectKeyFromObject(model)
+	versions := map[string]bool{model.ResourceVersion: true}
+	start := time.Now()
+	err := wait.PollUntilContextCancel(t.Context(), pollInterval, false, func(ctx context.Context) (bool, error) {
+		var current inferencev1alpha1.ExternalModel
+		if err := c.Get(ctx, key, &current); err != nil {
+			return false, err
+		}
+		versions[current.ResourceVersion] = true
+		return time.Since(start) >= time.Second, nil
+	})
+	require.NoError(t, err)
+	require.Len(t, versions, 1, "observed %d versions of %s without any input change", len(versions), key)
 }
 
 // awaitGuardrailEnforced accepts one guardrail, attaches it through a
