@@ -49,7 +49,6 @@ const (
 	reasonReconciled              = "Reconciled"
 	reasonValidated               = "Validated"
 	reasonReconcileFailed         = "ReconcileFailed"
-	reasonNotPraxis               = "NotPraxisTenant"
 	reasonTenantNotReady          = "TenantNotReady"
 	reasonNoRoutes                = "NoRoutes"
 	reasonProviderNotReady        = "ProviderNotReady"
