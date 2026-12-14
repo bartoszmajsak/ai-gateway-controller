@@ -10,10 +10,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	inferencev1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/inference/v1alpha1"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/tenant"
 )
 
@@ -173,6 +176,57 @@ func TestControlPlane(t *testing.T) {
 		// Then the model reports its tenant not ready and keeps its routing.
 		awaitModelTenantNotReady(t, c, model, routeName)
 	})
+}
+
+func TestRejectedAttachedModelsKeepStableStatus(t *testing.T) {
+	c := startControlPlane(t)
+	const namespace = "model-rejections"
+	maas := maasFixture{client: c}
+	maas.existingPraxisTenant(t, namespace)
+	awaitPraxisInstalled(t, c, namespace)
+	provider := createProvider(t, c, namespace)
+
+	// One routable model keeps the tenant publishing its overlay.
+	healthy := externalModel("healthy", namespace, withModelName("healthy"), withProviderModel(provider.Name, "healthy"))
+	require.NoError(t, c.Create(t.Context(), healthy))
+	awaitModelPublished(t, c, healthy, provider)
+
+	// Each attached model repeats its provider, independently of the other.
+	gateway := inferencev1alpha1.NamespacedObjectReference{Name: gatewayName, Namespace: gatewayNamespace}
+	for _, name := range []string{"first", "second"} {
+		model := externalModel(name, namespace, withModelName(name),
+			withProviderModel(provider.Name, name), withProviderModel(provider.Name, name))
+		model.Spec.GatewayRefs = []inferencev1alpha1.NamespacedObjectReference{gateway}
+		require.NoError(t, c.Create(t.Context(), model))
+		// Wait for the model's own gateway result before measuring writes.
+		require.EventuallyWithT(t, func(collect *assert.CollectT) {
+			var actual inferencev1alpha1.ExternalModel
+			require.NoError(collect, c.Get(t.Context(), client.ObjectKeyFromObject(model), &actual))
+			require.Len(collect, actual.Status.Gateways, 1)
+			result := actual.Status.Gateways[0]
+			require.Equal(collect, gateway, result.NamespacedObjectReference)
+			ready := apimeta.FindStatusCondition(result.Conditions, "Ready")
+			require.NotNil(collect, ready)
+			require.Equal(collect, actual.Generation, ready.ObservedGeneration)
+			require.Equal(collect, metav1.ConditionFalse, ready.Status)
+			require.Equal(collect, "InvalidProviderRef", ready.Reason)
+		}, eventuallyTimeout, pollInterval, "%s must report its gateway rejection", name)
+	}
+
+	// Retries may continue, but the two models must not rewrite each other's status.
+	key := client.ObjectKey{Namespace: namespace, Name: "first"}
+	var got inferencev1alpha1.ExternalModel
+	require.NoError(t, c.Get(t.Context(), key, &got))
+	requireStableModelVersion(t, c, &got)
+	ready := apimeta.FindStatusCondition(got.Status.Conditions, "Ready")
+	require.NotNil(t, ready)
+	require.Equal(t, metav1.ConditionFalse, ready.Status)
+	require.Equal(t, "InvalidProviderRef", ready.Reason)
+	require.Len(t, got.Status.Gateways, 1)
+	failure := apimeta.FindStatusCondition(got.Status.Gateways[0].Conditions, "Ready")
+	require.NotNil(t, failure)
+	require.Equal(t, "Gateway "+gatewayNamespace+"/"+gatewayName+": "+failure.Message, ready.Message)
+	awaitModelPublished(t, c, healthy, provider)
 }
 
 // The API server, not a fake client, validates the names rendered for each
