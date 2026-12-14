@@ -1359,6 +1359,8 @@ func (r *Reconciler) handleModelLifecycle(ctx context.Context, model *v1alpha1.E
 		if err := r.Patch(ctx, model, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 			return true, fmt.Errorf("add ExternalModel cleanup finalizer: %w", err)
 		}
+		// As in patchModelStatus: the pass reports what it read.
+		model.Spec, model.Generation = base.Spec, base.Generation
 	}
 	if model.DeletionTimestamp.IsZero() {
 		return false, nil
@@ -2777,16 +2779,7 @@ func (r *Reconciler) updateModelStatus(ctx context.Context, m *v1alpha1.External
 		}
 	}
 	setCondition(&m.Status.Conditions, m.Generation, conditionReady, boolStatus(ready), reason, message)
-	if equality.Semantic.DeepEqual(old.Status, m.Status) {
-		return nil
-	}
-	if err := r.Status().Patch(ctx, m, client.MergeFrom(old)); err != nil {
-		if !apierrors.IsConflict(err) {
-			r.Log.Error(err, "update model status", "model", m.Name)
-		}
-		return fmt.Errorf("update model status %s/%s: %w", m.Namespace, m.Name, err)
-	}
-	return nil
+	return r.patchModelStatus(ctx, old, m)
 }
 
 func setCondition(conditions *[]metav1.Condition, generation int64, typ string, status metav1.ConditionStatus, reason, message string) {
