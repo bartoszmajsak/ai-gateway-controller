@@ -3,6 +3,7 @@
 package envtest_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -263,4 +264,90 @@ func TestModelNamesAreRenderedPerModel(t *testing.T) {
 	require.NoError(t, c.Delete(t.Context(), model))
 	awaitModelRemoved(t, c, long, "external-model-"+long.Name)
 	awaitModelRemoved(t, c, model, routeName)
+}
+
+// The reasons and generations that maas-controller and portable tests read from
+// ExternalModel status, top-level and per Gateway.
+func TestExternalModelConditions(t *testing.T) {
+	c := startControlPlane(t)
+
+	// Given a Praxis tenant, and a namespace of no tenant, each with a provider.
+	const namespace, team = "model-conditions", "team"
+	maas := maasFixture{client: c}
+	maas.existingPraxisTenant(t, namespace)
+	awaitPraxisInstalled(t, c, namespace)
+	createNamespace(t, c, team)
+	teamProvider := createProvider(t, c, team)
+	const extraProviders = 8 // with "provider" they exceed the 16 rules an HTTPRoute holds
+	for i := range extraProviders {
+		extra := &inferencev1alpha1.ExternalProvider{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("provider-%d", i), Namespace: team}, Spec: teamProvider.Spec}
+		require.NoError(t, c.Create(t.Context(), extra))
+	}
+	provider := createProvider(t, c, namespace)
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		var actual inferencev1alpha1.ExternalProvider
+		require.NoError(collect, c.Get(t.Context(), client.ObjectKeyFromObject(provider), &actual))
+		requireCondition(collect, actual.Status.Conditions, "Ready", "Reconciled", provider.Generation)
+	}, eventuallyTimeout, pollInterval, "the provider must be Ready for its generation")
+
+	// When a model is attached to the tenant's Gateway, then it reports what it
+	// waits for until it is served.
+	served := externalModel("served", namespace, withModelName("chat"), withProviderModel(provider.Name, "chat"), withGatewayRef(gatewayName))
+	require.NoError(t, c.Create(t.Context(), served))
+	awaitModelReason(t, c, served, "AttachmentPending")
+	require.NoError(t, markRouteAccepted(t.Context(), c, namespace, "external-model-"+served.Name))
+	awaitModelReason(t, c, served, "ExtProcNotReady")
+	awaitModelPublished(t, c, served, provider)
+
+	for reason, breakModel := range map[string]externalModelOption{
+		"APITranslationDisabled": func(m *inferencev1alpha1.ExternalModel) { m.Spec.ExternalProviderRefs[0].TargetModel = "other" },
+		"GatewayNotManaged":      func(m *inferencev1alpha1.ExternalModel) { m.Spec.GatewayRefs[0].Name = "unmanaged" },
+		"InvalidProviderRef":     func(m *inferencev1alpha1.ExternalModel) { withProviderModel(provider.Name, m.Name)(m) },
+		"ModelNameConflict":      func(m *inferencev1alpha1.ExternalModel) { m.Namespace, m.Spec.ModelName = team, served.Spec.ModelName },
+		"NoRoutes":               func(m *inferencev1alpha1.ExternalModel) { m.Spec.ExternalProviderRefs[0].Weight = new(0) },
+		"ProviderNotReady":       func(m *inferencev1alpha1.ExternalModel) { m.Spec.ExternalProviderRefs[0].Ref.Name = "missing" },
+		"RefNotPermitted":        func(m *inferencev1alpha1.ExternalModel) { m.Spec.ExternalProviderRefs[0].Ref.Namespace = team },
+		"TenantNotResolved":      func(m *inferencev1alpha1.ExternalModel) { m.Namespace, m.Spec.GatewayRefs = team, nil },
+		"TooManyProviders": func(m *inferencev1alpha1.ExternalModel) {
+			m.Namespace = team
+			for i := range extraProviders {
+				withProviderModel(fmt.Sprintf("provider-%d", i), m.Name)(m)
+			}
+		},
+	} {
+		t.Run(reason, func(t *testing.T) {
+			// When a user adds a model that cannot be served, then it says why.
+			name := strings.ToLower(reason)
+			model := externalModel(name, namespace, withProviderModel(provider.Name, name), withGatewayRef(gatewayName), breakModel)
+			require.NoError(t, c.Create(t.Context(), model))
+			awaitModelReason(t, c, model, reason)
+
+			// When an edit leaves the outcome as it was, then the conditions
+			// still move to the new generation.
+			base := model.DeepCopy()
+			model.Spec.ExternalProviderRefs[0].Path = "/v2/chat/completions"
+			require.NoError(t, c.Patch(t.Context(), model, client.MergeFrom(base)))
+			require.Greater(t, model.Generation, base.Generation)
+			awaitModelReason(t, c, model, reason)
+		})
+	}
+
+	// When the tenant terminates, then its own model and an attached one each
+	// report it.
+	guest := externalModel("guest", team, withProviderModel(provider.Name, "guest"), withGatewayRef(gatewayName))
+	require.NoError(t, c.Create(t.Context(), guest))
+	awaitModelReason(t, c, guest, "AttachmentPending")
+	maas.terminatingTenant(t, namespace)
+	awaitModelReason(t, c, served, "TenantNotReady")
+	awaitModelReason(t, c, guest, "TenantNotSteady")
+
+	// When the tenant selects IPP, then neither is served by Praxis.
+	annotateTenantConfig(t, c, namespace, tenant.AnnotationPayloadProcessingType, tenant.PayloadProcessingBackendIPP)
+	awaitModelReason(t, c, served, "TenantNotPraxis")
+	awaitModelReason(t, c, guest, "TenantNotPraxis")
+
+	// When a second tenant publishes the same Gateway, then the model's tenant
+	// is ambiguous.
+	maas.existingPraxisTenant(t, "second-tenant")
+	awaitModelReason(t, c, guest, "AmbiguousTenant")
 }
