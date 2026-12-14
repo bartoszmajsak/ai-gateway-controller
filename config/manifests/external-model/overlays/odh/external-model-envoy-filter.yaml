@@ -4,7 +4,10 @@ kind: EnvoyFilter
 metadata:
   name: payload-processing-external-model-filters
 spec:
-  priority: 10
+  # Both filter pairs insert around the same Kuadrant anchor. Apply after
+  # payload-processing (10) so ipp-pre stays first even after recreation,
+  # and before the per-route overrides (20) that enable ExternalModels.
+  priority: 15
   workloadSelector:
     labels:
       gateway.networking.k8s.io/gateway-name: maas-default-gateway
