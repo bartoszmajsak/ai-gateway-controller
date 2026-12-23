@@ -155,7 +155,7 @@ Don't add request-path Go tests (route matching, header forwarding) directly to 
 
 | Area | Purpose |
 |---|---|
-| `api/` | API types, a separate Go module. See "API module" |
+| `api/` | API types and the guardrail attachment contract, a separate Go module. See "API module" |
 | `cmd/manager/` | Flags, manager bootstrap, registers `pkg/tenant.Reconciler` |
 | `pkg/render/` | Kustomize build, placeholder post-render, SSA apply (tenant-agnostic primitives) |
 | `pkg/tenant/` | Primarily watches `MaasTenantConfig` (mirroring maas-controller's own `TenantReconciler`); per config whose `maas.opendatahub.io/payload-processing-type` is absent or `praxis`, renames/patches and applies its own copy of the rendered resources, and cleans them up again via `PraxisCleanupFinalizer` (on `MaasTenantConfig`) on switch-away/deletion. Explicit `ipp` leaves payload processing to MaaS. It also Gets the owning `AITenant` for `status.gatewayRef`/`status.phase`. |
