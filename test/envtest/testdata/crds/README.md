@@ -22,6 +22,11 @@ MaaS change (models-as-a-service#1768). The pinned MaaS source above predates
 that field; this local addition lets envtest verify that the API server retains
 the tenant setting until the MaaS pin is updated.
 
+It also includes `status.dataPlane` from the in-flight MaaS change that adds the
+field to the AITenant status, copied from the generated CRD. The pinned MaaS
+source predates it, and without it the API server drops what the data plane
+reconciler writes.
+
 To refresh a dependency, download its CRDs at the desired tag or commit and
 replace the matching YAML files here. For Istio, copy only the three complete
 CRD documents listed above from the bundle, one per file. Preserve the upstream

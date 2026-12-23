@@ -46,7 +46,7 @@ const (
 	gatewayNamespace = "tenant-gateways"
 )
 
-// startControlPlane registers both controllers as cmd/manager does. Scenarios use
+// startControlPlane registers the controllers as cmd/manager does. Scenarios use
 // the returned admin client to act as users and as the external MaaS controller.
 //
 //nolint:ireturn // controller-runtime exposes clients through client.Client.
@@ -63,6 +63,13 @@ func startControlPlane(t *testing.T, configure ...func(*controller.Reconciler)) 
 			Log:                  mgr.GetLogger().WithName("tenant"),
 		}
 		require.NoError(t, tenantController.SetupWithManager(mgr))
+		dataPlaneController := &tenant.DataPlaneReconciler{
+			Client:         mgr.GetClient(),
+			APIReader:      mgr.GetAPIReader(),
+			ResyncInterval: time.Minute,
+			Log:            mgr.GetLogger().WithName("aitenant-data-plane"),
+		}
+		require.NoError(t, dataPlaneController.SetupWithManager(mgr))
 		modelController := &controller.Reconciler{
 			Client:           mgr.GetClient(),
 			APIReader:        mgr.GetAPIReader(),

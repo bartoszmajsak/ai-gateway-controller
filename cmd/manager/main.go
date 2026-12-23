@@ -207,6 +207,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	dataPlaneReconciler := &tenant.DataPlaneReconciler{
+		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
+		ResyncInterval: resyncInterval,
+		Log:            ctrl.Log.WithName("aitenant-data-plane"),
+	}
+	if err := dataPlaneReconciler.SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to set up AITenant data plane reconciler")
+		os.Exit(1)
+	}
+
 	modelReconciler := &controller.Reconciler{
 		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), Namespace: externalNamespace,
 		GatewayName: gatewayName, GatewayNamespace: gatewayNamespace, Network: network,

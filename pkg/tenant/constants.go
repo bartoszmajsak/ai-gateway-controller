@@ -254,6 +254,11 @@ const (
 	// that stamp so phase and gatewayRef are only trusted for the live spec.
 	AITenantConditionReady = "Ready"
 
+	// AITenantConditionGatewayClaimed is the AITenant status condition type
+	// that is True while the tenant holds the exclusive claim on the Gateway in
+	// status.gatewayRef (mirrors maasv1alpha1.AITenantConditionGatewayClaimed).
+	AITenantConditionGatewayClaimed = "GatewayClaimed"
+
 	// PraxisCleanupFinalizer is added to every MaasTenantConfig this controller
 	// has applied praxis-extproc resources for, so it can clean them up when
 	// the tenant switches away from praxis or the MaasTenantConfig is deleted

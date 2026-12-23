@@ -161,6 +161,10 @@ func TestControlPlane(t *testing.T) {
 		awaitPraxisInstalledWithin(t, c, namespace, eventTimeout)
 	})
 
+	t.Run("a tenant that holds its gateway reports its data plane until it is delegated", func(t *testing.T) {
+		testDataPlaneMode(t, c)
+	})
+
 	t.Run("a terminating tenant stops reporting its models ready but keeps them routed", func(t *testing.T) {
 		// Given a model published through an existing Praxis tenant.
 		const namespace = "tenant-termination"

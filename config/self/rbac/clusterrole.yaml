@@ -29,12 +29,12 @@ rules:
 - apiGroups: ["maas.opendatahub.io"]
   resources: ["aitenants"]
   verbs: ["get", "list", "watch"]
-# Narrow exception to "ai-gateway-controller never writes AITenant": the
-# consumer-portal reconciler owns the auth proxy Deployment and reports its
-# health as the ConsumerPortalProxyReady condition on the AITenant status subresource.
-# It must not write any other AITenant field, and maas-controller must not
-# write this condition type; per-condition ownership keeps the two writers
-# from clobbering each other.
+# Narrow exception to "ai-gateway-controller never writes AITenant". On the
+# status subresource, the consumer-portal reconciler writes consumerPortal and
+# the ConsumerPortalProxyReady condition, and the data plane reconciler writes
+# dataPlane. This controller must not write any other AITenant field, and
+# maas-controller must not write these; per-field ownership keeps the two
+# writers from clobbering each other.
 - apiGroups: ["maas.opendatahub.io"]
   resources: ["aitenants/status"]
   verbs: ["patch"]

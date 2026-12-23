@@ -19,9 +19,9 @@ package tenant
 import "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 // NewAITenant returns an empty unstructured object with the AITenant GVK
-// set, ready for Get. This controller only ever Gets a specific AITenant by
+// set, ready for Get or a watch. Reconciler Gets a specific AITenant by
 // name/namespace (to resolve status.gatewayRef / deploy readiness for the
-// MaasTenantConfig it primarily watches).
+// MaasTenantConfig it primarily watches), and DataPlaneReconciler watches it.
 func NewAITenant() *unstructured.Unstructured {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(AITenantGVK)
@@ -59,6 +59,21 @@ func IsFailed(aitenant *unstructured.Unstructured) bool {
 // equal metadata.generation; maas-controller stamps that on every phase
 // transition (setAITenantPhase), including Pending and Failed.
 func StatusIsCurrent(aitenant *unstructured.Unstructured) bool {
+	_, current := currentConditionStatus(aitenant, AITenantConditionReady)
+	return current
+}
+
+// HoldsGateway reports whether the tenant holds the exclusive claim on the
+// Gateway in status.gatewayRef for its current generation. Unlike DeployReady it
+// says nothing about the rest of the tenant.
+func HoldsGateway(aitenant *unstructured.Unstructured) bool {
+	status, current := currentConditionStatus(aitenant, AITenantConditionGatewayClaimed)
+	return current && status == "True"
+}
+
+// currentConditionStatus returns the status of a condition; current is false
+// when the condition is missing or was computed for another generation.
+func currentConditionStatus(aitenant *unstructured.Unstructured, conditionType string) (status string, current bool) {
 	conditions, _, _ := unstructured.NestedSlice(aitenant.Object, "status", "conditions")
 	for _, entry := range conditions {
 		condition, ok := entry.(map[string]any)
@@ -66,13 +81,14 @@ func StatusIsCurrent(aitenant *unstructured.Unstructured) bool {
 			continue
 		}
 		condType, _, _ := unstructured.NestedString(condition, "type")
-		if condType != AITenantConditionReady {
+		if condType != conditionType {
 			continue
 		}
+		status, _, _ = unstructured.NestedString(condition, "status")
 		observed, ok := nestedInt64(condition, "observedGeneration")
-		return ok && observed == aitenant.GetGeneration()
+		return status, ok && observed == aitenant.GetGeneration()
 	}
-	return false
+	return "", false
 }
 
 // DeployReady reports whether praxis-extproc apply / ExternalModel publish may

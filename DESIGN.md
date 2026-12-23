@@ -460,6 +460,34 @@ Two more `MaasTenantConfig` annotations carry this; see maas-controller's
   ExternalModel ExtProc only after it, so they can see a gap; the switch back
   to IPP still deletes Praxis first.
 
+### Tenant data plane mode
+
+`tenant.DataPlaneReconciler` reports in `AITenant` `status.dataPlane` which data
+plane routes a tenant's inference requests. Today that is always
+`EnvoyExtProc`: the Gateway's Envoy routes each request through the HTTPRoute of
+its model and calls external processors for the payload, `praxis-extproc` or the
+legacy IPP. `Praxis` is reserved for tenants delegated to standalone Praxis, and
+nothing writes it yet.
+
+- The mode is about routing on the Gateway, not about the payload-processing
+  backend. The reconciler therefore watches `AITenant`, covers IPP tenants, and
+  does not wait for the `praxis-extproc` install.
+- It writes for a tenant whose `GatewayClaimed` condition is `True` for the
+  current generation and whose Gateway exists. The record names that generation
+  and the Gateway's namespace, name and UID, because the generation does not show
+  a changed Gateway namespace or a Gateway recreated under the same name.
+- `Praxis` is final. The reconciler never replaces it, also when it was recorded
+  for an older generation or another Gateway, and leaves a mode it does not know.
+  A rule in the `AITenant` CRD rejects a status that changes or removes it.
+- An absent mode is unknown. Filling it in is only correct while no release can
+  delegate a tenant. The release that adds delegation has to remove that: an
+  absent mode can then be a delegated tenant whose status was lost, or a new
+  tenant, which starts on Praxis. For either, `EnvoyExtProc` would tell route
+  owners to attach direct routes.
+- maas-controller owns the `AITenant` CRD. Until it declares the field, the API
+  server drops the write and the reconciler tries again every
+  `--resync-interval`.
+
 ### Plugins ConfigMap migration gate (RHOAIENG-98846)
 
 maas-controller fingerprints the live `payload-processing-plugins` ConfigMap
@@ -897,8 +925,10 @@ annotation, so no manual rotation step is required.
   praxis-extproc resources when it switches away from `praxis` or its
   `MaasTenantConfig` is deleted; `--deletion-timeout` bounds how long that
   retries before force-removing the finalizer without confirmed cleanup.
-  This controller does not write any `AITenant` at all (status or
-  otherwise) — maas-controller's own `AITenant` reconciler owns it today.
+  This reconciler does not write `AITenant`, which maas-controller owns. The
+  exceptions in this controller are `status.dataPlane` (see
+  [Tenant data plane mode](#tenant-data-plane-mode)) and the consumer portal's
+  status fields.
 - `pkg/controller` watches `ExternalModel` / `ExternalProvider` and publishes
   the content-addressed overlay, provider routes and transport, and Secret
   references. Tenant-local ExtProc runs `intelligent_route` and
@@ -978,7 +1008,7 @@ justifies revisiting it. Today only:
 
 ```
 ai-gateway-controller/
-├── cmd/manager/main.go                  # flags, manager bootstrap, registers pkg/tenant.Reconciler
+├── cmd/manager/main.go                  # flags, manager bootstrap, registers the reconcilers
 ├── pkg/render/
 │   ├── kustomize.go                     # Build(): krusty kustomize build -> []unstructured.Unstructured
 │   ├── postrender.go                    # PostRender(): placeholder substitution + namespace defaulting
@@ -987,6 +1017,8 @@ ai-gateway-controller/
 │   ├── constants.go, naming.go          # MaasTenantConfigGVK, AITenantGVK, base resource names, "{base}-{tenantID}" naming
 │   ├── maastenantconfig.go              # unstructured MaasTenantConfig field accessors (no Go type import)
 │   ├── aitenant.go                      # unstructured AITenant accessors (gatewayRef, DeployReady)
+│   ├── dataplane.go                     # AITenant status.dataPlane types and reader
+│   ├── dataplane_reconciler.go          # DataPlaneReconciler: reports status.dataPlane.mode EnvoyExtProc
 │   ├── migration.go                     # payload-processing backend swap handshake (existence-check + CAS claim)
 │   ├── ownership.go                     # field-manager/label ownership check for cleanup deletes
 │   ├── rename.go                        # Rename(): per-tenant resource rename + internal-reference patch

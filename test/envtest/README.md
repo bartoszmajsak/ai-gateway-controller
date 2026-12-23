@@ -57,6 +57,10 @@ API server, including on failure. The current kubeconfig is never used.
 - A Praxis tenant blocked by a leftover IPP-shaped plugins ConfigMap stays
   uninstalled, then installs within five seconds of that ConfigMap being
   deleted.
+- A tenant whose `GatewayClaimed` condition is current reports
+  `status.dataPlane.mode: EnvoyExtProc` for its Gateway, and for the replacement
+  when that Gateway is recreated. A tenant that reports `Praxis` keeps that record
+  unchanged, also after a spec change.
 - The shipped controller identity may create, patch and delete Secrets in a
   tenant namespace for its credential copies, and read ReferenceGrants in a
   provider namespace and across all namespaces. It can read Gateways in the
