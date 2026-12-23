@@ -9,6 +9,19 @@ explicitly deferred. Read `DESIGN.md` before adding code.
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for the PR process, CI checks, and
 development setup.
 
+## Importing the API types
+
+The types are in their own Go module, so importing them does not add the
+controller's dependencies:
+
+```bash
+go get github.com/opendatahub-io/ai-gateway-controller/api@latest
+```
+
+If your `go.mod` also requires `github.com/opendatahub-io/ai-gateway-controller`,
+upgrade both in the same change. Root versions from before the split contain the
+same packages, and Go reports `ambiguous import` when it finds them twice.
+
 ## Production image contract
 
 The ODH operator and release packaging own the ExtProc dataplane image used by
