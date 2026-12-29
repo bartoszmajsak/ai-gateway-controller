@@ -583,15 +583,26 @@ func (r *Reconciler) preparePraxisOwnerForApply(
 	log logr.Logger,
 	mtc *unstructured.Unstructured,
 ) (*unstructured.Unstructured, string, string, ctrl.Result, error) {
+	// Resolve the owning AITenant before adding the cleanup finalizer. A
+	// MaasTenantConfig without owning-AITenant annotations has nothing this
+	// controller can clean up, and adding the finalizer would block its
+	// deletion forever (reconcileDelete has no owner to clean up after).
+	// Namespaces enabled by creating a bare MaasTenantConfig are allowed by
+	// maas-controller's tenant-namespace admission, so this is reachable.
+	aitenant, err := r.resolveOwnedAITenant(ctx, mtc)
+	if err != nil {
+		return nil, "", "", ctrl.Result{}, err
+	}
+	if aitenant == nil {
+		log.Info("MaasTenantConfig has no resolvable owning AITenant; not adding the cleanup finalizer; will retry")
+		return nil, "", "", ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
+	}
+
 	if err := r.ensureFinalizer(ctx, mtc); err != nil {
 		return nil, "", "", ctrl.Result{}, fmt.Errorf("ensure finalizer: %w", err)
 	}
 
-	aitenant, ready, err := r.resolveOwningAITenant(ctx, mtc)
-	if err != nil {
-		return nil, "", "", ctrl.Result{}, err
-	}
-	if !ready {
+	if !DeployReady(aitenant) {
 		log.Info("MaasTenantConfig opted into praxis but owning AITenant is not DeployReady yet (missing/Failed/stale Ready stamp); will retry")
 		return nil, "", "", ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
@@ -609,11 +620,11 @@ func (r *Reconciler) preparePraxisOwnerForApply(
 	// Handshake: claim cleanup-complete → steady. Absent means wait (existing
 	// tenants are assumed to still run legacy IPP until they signal
 	// cleanup-complete). Status itself is the durable claim — no bundleExists gate.
-	ready, err = EnsurePraxisMayDeploy(ctx, r.Client, mtc)
+	mayDeploy, err := EnsurePraxisMayDeploy(ctx, r.Client, mtc)
 	if err != nil {
 		return nil, "", "", ctrl.Result{}, fmt.Errorf("ensure praxis may deploy: %w", err)
 	}
-	if !ready {
+	if !mayDeploy {
 		// Only MaasTenantConfig annotations end this wait (the handoff status,
 		// including this pass's own claim, and the backend selection), and the
 		// MaasTenantConfig watch admits every annotation change, so there is
@@ -1401,6 +1412,18 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, log logr.Logger, mtc *
 		return ctrl.Result{}, nil
 	}
 
+	ownerName, ownerNamespace, ok := OwningAITenantRef(mtc)
+	if !ok && PayloadProcessingStatus(mtc) != PayloadProcessingStatusSteady {
+		// Resources are applied only after the steady claim, so there are none
+		// for this tenant: an older controller version added the finalizer
+		// without an owner, or the owner annotations were removed before the
+		// claim. Don't block deletion until DeletionTimeout. A tenant that lost
+		// them after the claim is retried below, so that restoring them still
+		// leads to a cleanup.
+		log.Info("MaasTenantConfig has no owning AITenant and praxis was never applied; removing the praxis cleanup finalizer without cleanup")
+		return ctrl.Result{}, r.removeFinalizer(ctx, mtc)
+	}
+
 	if r.DeletionTimeout > 0 && time.Since(mtc.GetDeletionTimestamp().Time) >= r.DeletionTimeout {
 		log.Error(nil, "praxis-extproc cleanup exceeded deletion timeout; force-removing finalizer without confirming cleanup succeeded",
 			"tenantID", tenantID, "timeout", r.DeletionTimeout)
@@ -1412,7 +1435,10 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, log logr.Logger, mtc *
 		return ctrl.Result{}, err
 	}
 	if aitenant == nil {
-		log.Info("MaasTenantConfig deleting but owning AITenant is not resolvable yet; will retry cleanup")
+		// maas-controller doesn't restore the owner annotations of a terminating
+		// MaasTenantConfig, so an empty value here needs a manual fix.
+		log.Info("MaasTenantConfig deleting but owning AITenant is not resolvable; will retry cleanup",
+			AnnotationAITenantName, ownerName, AnnotationAITenantNamespace, ownerNamespace)
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
 
