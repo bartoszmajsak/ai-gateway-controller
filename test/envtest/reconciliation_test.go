@@ -5,12 +5,8 @@ package envtest_test
 import (
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -119,34 +115,46 @@ func TestControlPlane(t *testing.T) {
 		// Given a leftover IPP plugins ConfigMap an operator has taken over,
 		// left behind by a raced handoff.
 		const namespace = "plugins-migration-gate"
-		leftover := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        tenant.PayloadProcessingPluginsConfigMapForTenant(namespace),
-				Namespace:   gatewayNamespace,
-				Annotations: map[string]string{tenant.AnnotationManaged: "false"},
-			},
-			// The IPP post-processing key the migration gate recognises.
-			Data: map[string]string{"custom-ipp-config.yaml": "kind: PayloadProcessorConfig\n"},
-		}
-		require.NoError(t, c.Create(t.Context(), leftover))
-		maas := maasFixture{client: c}
-		maas.existingPraxisTenant(t, namespace)
-
-		// The handoff is claimed, but the gate refuses to overwrite the leftover.
-		awaitTenantConfigState(t, c, namespace, "the tenant reconcile must claim the handoff",
-			func(mtc *unstructured.Unstructured) bool {
-				return mtc.GetAnnotations()[tenant.AnnotationPayloadProcessingStatus] == tenant.PayloadProcessingStatusSteady
-			})
-		assert.Never(t, func() bool {
-			installed, err := praxisInstalled(t.Context(), c, namespace)
-			return err != nil || installed
-		}, time.Second, pollInterval, "Praxis installed over a leftover IPP plugins ConfigMap, or its Deployment could not be read")
+		leftover := leftoverPluginsConfigMap(namespace)
+		tenantBlockedByPluginsConfigMap(t, c, namespace, leftover)
 
 		// When the operator removes the leftover.
 		require.NoError(t, c.Delete(t.Context(), leftover))
 
 		// Then its delete event installs Praxis; the gate has no requeue due.
 		awaitPraxisInstalledWithin(t, c, namespace, eventTimeout)
+	})
+
+	t.Run("a tenant blocked by IPP data in a controller-labelled plugins ConfigMap installs Praxis once the data is removed", func(t *testing.T) {
+		// Given IPP data in a plugins ConfigMap that carries this controller's label.
+		const namespace = "plugins-migration-labelled"
+		leftover := leftoverPluginsConfigMap(namespace)
+		leftover.Annotations = nil
+		leftover.Labels = map[string]string{tenant.LabelManagedBy: tenant.ManagedByAIGatewayController}
+		tenantBlockedByPluginsConfigMap(t, c, namespace, leftover)
+
+		// When the operator removes the IPP data and keeps the ConfigMap.
+		leftover.Data = nil
+		require.NoError(t, c.Update(t.Context(), leftover))
+
+		// Then the gate finds out by itself, as the watch drops updates of
+		// ConfigMaps with this label.
+		awaitPraxisInstalled(t, c, namespace)
+	})
+
+	t.Run("a tenant blocked by a plugins ConfigMap the watch never reported installs Praxis once it is removed", func(t *testing.T) {
+		// Given a leftover created while the watch delivers no ConfigMap events.
+		const namespace = "plugins-migration-watch-gap"
+		configMapEvents.Lock()
+		defer configMapEvents.Unlock()
+		leftover := leftoverPluginsConfigMap(namespace)
+		tenantBlockedByPluginsConfigMap(t, c, namespace, leftover)
+
+		// When the operator removes it during the same gap.
+		require.NoError(t, c.Delete(t.Context(), leftover))
+
+		// Then the gate finds out by itself, as no event will tell it.
+		awaitPraxisInstalled(t, c, namespace)
 	})
 }
 
